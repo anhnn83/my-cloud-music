@@ -1,5 +1,5 @@
 # Dockerfile - Final Stable (Debian Slim)
-FROM node:20-slim
+FROM node:22-slim
 
 WORKDIR /app
 
@@ -23,10 +23,8 @@ RUN ln -s /usr/bin/python3 /usr/bin/python && \
     ln -s /usr/local/bin/node /usr/bin/node && \
     ln -s /usr/local/bin/node /usr/bin/nodejs
 
-# 3. Cài đặt yt-dlp + curl-cffi
-# - curl-cffi: Hỗ trợ tính năng impersonate
-# - yt-dlp[default]: Cài đầy đủ modules
-RUN pip3 install --no-cache-dir "yt-dlp[default,curl-cffi]" pycryptodomex mutagen brotli certifi --break-system-packages
+# 3. Cài đặt yt-dlp (luôn lấy bản mới nhất từ PyPI) + curl-cffi
+RUN pip3 install --no-cache-dir --upgrade "yt-dlp[default,curl-cffi]" pycryptodomex mutagen brotli certifi --break-system-packages
 
 # 4. Setup App
 RUN mkdir -p /app/temp_downloads && chmod 777 /app/temp_downloads

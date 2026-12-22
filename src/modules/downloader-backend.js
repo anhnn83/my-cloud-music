@@ -13,6 +13,67 @@ const YTDLP_PATH = process.env.YTDLP_PATH || 'yt-dlp';
 const CONCURRENCY_LIMIT = 2; // Tải từng file để tránh treo VPS yếu
 const DOWNLOAD_FRAGMENTS = 4; // Tăng tốc độ tải từng phần
 
+const COOKIES_PATH = process.env.YTDLP_COOKIES_PATH || path.join(__dirname, '../../cookies.txt');
+const COOKIES_ENABLED = process.env.YTDLP_COOKIES_ENABLED === '1';
+const YT_EXTRACTOR_ARGS = process.env.YTDLP_EXTRACTOR_ARGS || 'youtube:player_client=android,ios';
+const YT_IMPERSONATE = process.env.YTDLP_IMPERSONATE || '';
+
+function resolveCookiesOption() {
+    if (!COOKIES_ENABLED) return null;
+    try {
+        const stat = fs.statSync(COOKIES_PATH);
+        if (stat.isFile() && stat.size > 0) return COOKIES_PATH;
+    } catch {}
+    return null;
+}
+
+function buildBaseYtArgs(extra = {}) {
+    const args = {
+        noWarnings: true,
+        extractorArgs: YT_EXTRACTOR_ARGS,
+        jsRuntimes: 'node',
+        noCheckCertificates: true,
+        ...extra,
+    };
+    if (YT_IMPERSONATE) {
+        args.impersonate = YT_IMPERSONATE;
+    }
+    return args;
+}
+
+function extractYtErrorDetail(err) {
+    const stderr = typeof err?.stderr === 'string' ? err.stderr.trim() : '';
+    const stdout = typeof err?.stdout === 'string' ? err.stdout.trim() : '';
+    const msg = typeof err?.message === 'string' ? err.message.trim() : 'Unknown yt-dlp error';
+    const combined = [stderr, msg, stdout].filter(Boolean).join('\n');
+    const lines = combined.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    const shortDetail = lines.slice(-3).join(' | ').slice(0, 300);
+    return { combined, shortDetail };
+}
+
+async function runYtWithOptionalCookieFallback(url, baseArgs, label) {
+    const cookiePath = resolveCookiesOption();
+    const primaryArgs = { ...baseArgs };
+    try {
+        return await yt(url, primaryArgs, { ytDlpBinaryPath: YTDLP_PATH });
+    } catch (primaryErr) {
+        const primaryInfo = extractYtErrorDetail(primaryErr);
+        console.error(`[yt-dlp][${label}][no-cookie]`, primaryInfo.combined);
+
+        if (!cookiePath) {
+            throw primaryErr;
+        }
+
+        addLog(`⚠️ [${label}] Chế độ không-cookie lỗi (${primaryInfo.shortDetail}), thử lại với cookies.txt...`);
+        try {
+            return await yt(url, { ...primaryArgs, cookies: cookiePath }, { ytDlpBinaryPath: YTDLP_PATH });
+        } catch (cookieErr) {
+            const cookieInfo = extractYtErrorDetail(cookieErr);
+            console.error(`[yt-dlp][${label}][with-cookie]`, cookieInfo.combined);
+            throw cookieErr;
+        }
+    }
+}
 const TEMP_DIR = path.join(__dirname, '../../temp_downloads');
 if (!fs.existsSync(TEMP_DIR)) fs.mkdirSync(TEMP_DIR, { recursive: true });
 
@@ -64,23 +125,15 @@ async function getPreviewInfo(url) {
     try {
         const isPlaylistUrl = url.includes('list=');
         
-        const ytArgs = {
+        const ytArgs = buildBaseYtArgs({
             dumpSingleJson: true,
-            noWarnings: true,
             // yesPlaylist: isPlaylistUrl,
             flatPlaylist: true,
-            extractorArgs: 'youtube:player_client=android,ios',
-            jsRuntimes: 'node',
-            impersonate: 'chrome-110', 
-            noCheckCertificates: true,
             // forceIpv4: true,
             // forceIpv6: true,
-            // username: 'oauth2',
-            // password: ''
-            // cookies: '/app/cookies.txt'
-        };
+        });
 
-        const rawOutput = await yt(url, ytArgs, { ytDlpBinaryPath: YTDLP_PATH });
+        const rawOutput = await runYtWithOptionalCookieFallback(url, ytArgs, 'preview');
 
         // [FIXED] Logic nhận diện Playlist mạnh mẽ hơn
         const hasEntries = Array.isArray(rawOutput.entries) && rawOutput.entries.length > 0;
@@ -119,9 +172,11 @@ async function getPreviewInfo(url) {
             entries, 
             formats: cleanFormats 
         };
-    } catch (err) { 
-        console.error(err);
-        throw new Error('Lỗi lấy thông tin. YouTube chặn hoặc Link sai.'); 
+    } catch (err) {
+        const { shortDetail, combined } = extractYtErrorDetail(err);
+        console.error('[getPreviewInfo] failed:', combined);
+        addLog(`❌ Preview lỗi: ${shortDetail}`);
+        throw new Error(`Lỗi lấy thông tin (${shortDetail || 'YouTube chặn hoặc Link sai'}).`);
     }
 }
 
@@ -173,15 +228,10 @@ async function processSingleItem(item, index, existingFileNamesLower, formatId =
     try {
         let outputTemplate = path.join(TEMP_DIR, `${safeBaseName}.%(ext)s`);
         
-        const ytOptions = {
-            embedThumbnail: true, addMetadata: true, 
+        const ytOptions = buildBaseYtArgs({
+            embedThumbnail: true, addMetadata: true,
             output: outputTemplate,
             noPlaylist: true,
-            noWarnings: true,
-            extractorArgs: 'youtube:player_client=android,ios',
-            jsRuntimes: 'node',
-            impersonate: 'chrome-110', 
-            noCheckCertificates: true,
             // forceIpv4: true,
             // forceIpv6: true,
             concurrentFragments: DOWNLOAD_FRAGMENTS,
@@ -189,10 +239,7 @@ async function processSingleItem(item, index, existingFileNamesLower, formatId =
             sleepRequests: 3,     // Nghỉ 3 giây giữa các request
             minSleepInterval: 5,  // Nghỉ tối thiểu 5 giây trước khi tải video tiếp theo
             maxSleepInterval: 15, // Nghỉ tối đa 15 giây (random khoảng 5-15s để giống người thật)
-            // username: 'oauth2',
-            // password: ''
-            // cookies: '/app/cookies.txt'
-        };
+        });
 
         if (formatId) {
             // [MODE VIDEO] 
@@ -209,7 +256,11 @@ async function processSingleItem(item, index, existingFileNamesLower, formatId =
             ytOptions.audioQuality = 0;
         }
 
-        await yt(`https://www.youtube.com/watch?v=${item.id}`, ytOptions, { ytDlpBinaryPath: YTDLP_PATH });
+        await runYtWithOptionalCookieFallback(
+            `https://www.youtube.com/watch?v=${item.id}`,
+            ytOptions,
+            `download#${index + 1}`
+        );
 
         // Tìm file kết quả (Vì extension có thể là mp3, mp4, webm, mkv...)
         const files = fs.readdirSync(TEMP_DIR).filter(f => f.includes(safeBaseName) && !f.endsWith('.part'));
