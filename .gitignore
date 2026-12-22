@@ -12,6 +12,7 @@ cache/
 temp_downloads/
 data/music.db
 data/music.db-journal
+.agents/
 
 # Lưu ý: Giữ lại thư mục data rỗng (nếu cần) nhưng không upload file db
 # Bạn có thể tạo file data/.gitkeep nếu muốn giữ cấu trúc thư mục
