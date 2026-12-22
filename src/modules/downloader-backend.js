@@ -15,7 +15,8 @@ const DOWNLOAD_FRAGMENTS = 4; // Tăng tốc độ tải từng phần
 
 const COOKIES_PATH = process.env.YTDLP_COOKIES_PATH || path.join(__dirname, '../../cookies.txt');
 const COOKIES_ENABLED = process.env.YTDLP_COOKIES_ENABLED === '1';
-const YT_EXTRACTOR_ARGS = process.env.YTDLP_EXTRACTOR_ARGS || 'youtube:player_client=android,ios';
+const YT_EXTRACTOR_ARGS = process.env.YTDLP_EXTRACTOR_ARGS || '';
+const YT_JS_RUNTIMES = process.env.YTDLP_JS_RUNTIMES || '';
 const YT_IMPERSONATE = process.env.YTDLP_IMPERSONATE || '';
 
 function resolveCookiesOption() {
@@ -30,11 +31,16 @@ function resolveCookiesOption() {
 function buildBaseYtArgs(extra = {}) {
     const args = {
         noWarnings: true,
-        extractorArgs: YT_EXTRACTOR_ARGS,
-        jsRuntimes: 'node',
         noCheckCertificates: true,
         ...extra,
     };
+    const extractorArgs = extra.extractorArgs !== undefined ? extra.extractorArgs : YT_EXTRACTOR_ARGS;
+    if (extractorArgs) {
+        args.extractorArgs = extractorArgs;
+    }
+    if (YT_JS_RUNTIMES) {
+        args.jsRuntimes = YT_JS_RUNTIMES;
+    }
     if (YT_IMPERSONATE) {
         args.impersonate = YT_IMPERSONATE;
     }
@@ -127,13 +133,27 @@ async function getPreviewInfo(url) {
         
         const ytArgs = buildBaseYtArgs({
             dumpSingleJson: true,
-            // yesPlaylist: isPlaylistUrl,
             flatPlaylist: true,
-            // forceIpv4: true,
-            // forceIpv6: true,
+            skipDownload: true,
         });
 
-        const rawOutput = await runYtWithOptionalCookieFallback(url, ytArgs, 'preview');
+        let rawOutput;
+        try {
+            rawOutput = await runYtWithOptionalCookieFallback(url, ytArgs, 'preview');
+        } catch (previewErr) {
+            const detail = extractYtErrorDetail(previewErr).combined;
+            if (!/Requested format is not available/i.test(detail)) {
+                throw previewErr;
+            }
+            addLog('⚠️ Preview gặp lỗi format, thử lại với player_client=default,web_safari...');
+            const fallbackArgs = buildBaseYtArgs({
+                dumpSingleJson: true,
+                flatPlaylist: true,
+                skipDownload: true,
+                extractorArgs: 'youtube:player_client=default,web_safari',
+            });
+            rawOutput = await runYtWithOptionalCookieFallback(url, fallbackArgs, 'preview-fallback');
+        }
 
         // [FIXED] Logic nhận diện Playlist mạnh mẽ hơn
         const hasEntries = Array.isArray(rawOutput.entries) && rawOutput.entries.length > 0;
