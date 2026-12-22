@@ -264,23 +264,44 @@ async function processSingleItem(item, index, existingFileNamesLower, formatId =
         if (formatId) {
             // [MODE VIDEO] 
             // formatId là mã video (ví dụ 137 cho 1080p). 
-            // Cộng thêm "+bestaudio/best" để yt-dlp tự động tải audio và merge vào.
-            ytOptions.format = `${formatId}+bestaudio/best`; 
+            // Ưu tiên ghép với luồng audio m4a/HTTPS trực tiếp để tránh 403 trên m3u8.
+            ytOptions.format = `${formatId}+bestaudio[ext=m4a][protocol^=http]/${formatId}+bestaudio/best`; 
             ytOptions.embedThumbnail = false; // Video không cần embed thumbnail vào file
         } else {
             // [MODE MUSIC - DEFAULT]
-            // Tải audio tốt nhất và convert sang mp3
-            ytOptions.format = 'bestaudio/best';
+            // Ưu tiên luồng audio m4a/HTTPS trực tiếp (vd: format 140) rồi convert sang mp3
+            ytOptions.format = 'bestaudio[ext=m4a][protocol^=http]/bestaudio[protocol^=http]/bestaudio/best';
             ytOptions.extractAudio = true;
             ytOptions.audioFormat = 'mp3';
             ytOptions.audioQuality = 0;
         }
 
-        await runYtWithOptionalCookieFallback(
-            `https://www.youtube.com/watch?v=${item.id}`,
-            ytOptions,
-            `download#${index + 1}`
-        );
+        const videoUrl = `https://www.youtube.com/watch?v=${item.id}`;
+        try {
+            await runYtWithOptionalCookieFallback(
+                videoUrl,
+                ytOptions,
+                `download#${index + 1}`
+            );
+        } catch (dlErr) {
+            const detail = extractYtErrorDetail(dlErr).combined;
+            if (!/403|Forbidden/i.test(detail)) {
+                throw dlErr;
+            }
+            addLog(`⚠️ [#${index + 1}] Gặp lỗi 403, thử lại với format 140/251 (client fallback)...`);
+            const fallbackOptions = {
+                ...ytOptions,
+                format: formatId
+                    ? `${formatId}+140/${formatId}+bestaudio/best`
+                    : '140/251/bestaudio[protocol^=http]/bestaudio/best',
+                extractorArgs: 'youtube:player_client=default,web_safari',
+            };
+            await runYtWithOptionalCookieFallback(
+                videoUrl,
+                fallbackOptions,
+                `download#${index + 1}-fallback`
+            );
+        }
 
         // Tìm file kết quả (Vì extension có thể là mp3, mp4, webm, mkv...)
         const files = fs.readdirSync(TEMP_DIR).filter(f => f.includes(safeBaseName) && !f.endsWith('.part'));
@@ -311,10 +332,10 @@ async function processSingleItem(item, index, existingFileNamesLower, formatId =
              addLog(`⚠️ [#${index + 1}] Lỗi: Không tìm thấy file đầu ra.`);
         }
     } catch (err) {
-        const errMsg = err.stderr || err.message || 'Unknown Error';
-        if (errMsg.includes('Sign in')) addLog(`❌ [#${index + 1}] Lỗi: YouTube chặn (Sign in required).`);
-        else if (errMsg.includes('403')) addLog(`❌ [#${index + 1}] Lỗi 403 Forbidden.`);
-        else addLog(`❌ [#${index + 1}] Lỗi: ${errMsg.slice(0, 100)}...`);
+        const { combined, shortDetail } = extractYtErrorDetail(err);
+        if (combined.includes('Sign in')) addLog(`❌ [#${index + 1}] Lỗi: YouTube chặn (Sign in required).`);
+        else if (/403|Forbidden/i.test(combined)) addLog(`❌ [#${index + 1}] Lỗi 403 Forbidden (${shortDetail}).`);
+        else addLog(`❌ [#${index + 1}] Lỗi: ${shortDetail || 'Unknown Error'}`);
     }
 }
 
